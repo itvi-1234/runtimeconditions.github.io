@@ -18,8 +18,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -33,12 +31,15 @@ jobs:
     steps:
       - name: Check out docs repo
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Check out extensions repo
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: runtimeconditions/extensions
           path: extensions-src
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -56,7 +57,7 @@ jobs:
               _site|extensions-src|tooling|.github|.git) continue ;;
             esac
             [ -e "$item" ] || continue
-            cp -r "$item" _site/
+            cp -R "$item" _site/
           done
           python extensions-src/tooling/common/build_extensions_site.py --output _site
 
@@ -168,6 +169,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # Only the deploy needs to write to Pages, so only it gets these.
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
