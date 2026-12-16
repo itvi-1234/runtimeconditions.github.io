@@ -1,0 +1,153 @@
+name: CI
+
+# Checks every pull request, and main after each merge, before anything is
+# published. Each job is a separate check on the pull request:
+#
+#   Tests          the Python tests of the release tooling in tooling/
+#   Build          the site assembles as the publish workflow builds it
+#   Links          links and #anchors between the site's own pages resolve
+#   Workflow lint  the workflows in .github/ are valid and safe to run
+#
+# Nothing here needs a secret, so pull requests from forks are checked too.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the site
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      # The tests replace GitHub and Maven Central with stand-ins, so they
+      # need no network.
+      - name: Run the WebAssembly and Maven tooling tests
+        run: python -m unittest discover --start-directory tooling/wasm --pattern 'test_*.py' --verbose
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the site
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check out extensions repo
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: runtimeconditions/extensions
+          path: extensions-src
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install prerequisites
+        run: python -m pip install --disable-pip-version-check --no-deps -r extensions-src/tooling/common/requirements.txt
+
+      # The same steps as the publish workflow, so a pull request that would
+      # stop the site from publishing fails here first. /wasm/ and /maven/ are
+      # left out: they come from other repositories' releases, and the publish
+      # workflow keeps the last good copy of them when they fail.
+      - name: Assemble site, this repo's pages plus the extensions catalog
+        run: |
+          mkdir -p _site
+          for item in * .[!.]* ..?*; do
+            case "$item" in
+              _site|extensions-src|tooling|.github|.git) continue ;;
+            esac
+            [ -e "$item" ] || continue
+            cp -R "$item" _site/
+          done
+          python extensions-src/tooling/common/build_extensions_site.py --output _site
+
+      - name: Check every page made it into the site
+        run: |
+          missing=0
+          for page in *.html; do
+            if [ ! -s "_site/$page" ]; then
+              echo "::error file=$page::$page is missing from the built site"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  links:
+    name: Links
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the site
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Offline: only links between this site's own pages and files, and the
+      # #anchors they point to, are checked. Links to other sites are not, so
+      # a site that is down elsewhere never fails a pull request here.
+      - name: Check links and anchors between pages
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --offline --include-fragments --no-progress './*.html'
+          fail: true
+
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the site
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # actionlint finds mistakes in workflow files, and runs ShellCheck on
+      # their scripts. The download is checked against its published checksum.
+      - name: Check workflows with actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $archive" | sha256sum --check --strict -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      # zizmor finds security problems in workflows, such as unpinned actions,
+      # broader permissions than a job needs, or untrusted input in a script.
+      - name: Check workflows with zizmor
+        env:
+          ZIZMOR_VERSION: 1.33.1
+        run: pipx run "zizmor==${ZIZMOR_VERSION}" --offline --format github .
