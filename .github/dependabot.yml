@@ -1,0 +1,28 @@
+# Dependabot opens a pull request when something this repository depends on
+# has a newer release. CI checks each one like any other pull request.
+
+version: 2
+
+updates:
+  # The actions the workflows use, pinned to commits. One pull request a week
+  # moves all of them, and the version comment beside each pin, together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A release has a week to be found broken or withdrawn before it is
+    # proposed here.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # Playwright, for the playground browser test.
+  - package-ecosystem: npm
+    directory: /tooling/playground
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
